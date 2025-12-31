@@ -312,6 +312,8 @@ end
 -- - For now at least I could fold regex under the case prefix since it's a distinct behavior.
 -- In the future, regex could get its own special character
 
+-- MID: The set_list/goto_history/open_list combo is basically the same at the end of three
+-- modules. Could outline
 -- MID: Applies to grep and filter - Breaking out case and regex is good since different case
 -- sensitivities can be applied to regex. But then those vars in combination need to actually be
 -- utilized

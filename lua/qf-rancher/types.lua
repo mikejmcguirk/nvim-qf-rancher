@@ -208,7 +208,11 @@ function Types._validate_win(win, optional)
     end
 end
 
--- LOW: Type should be able to take a function as a validator
+-- TODO: The item type validator needs to be one of the following:
+-- - string
+-- - function
+-- - list
+-- Basically, matching vim.validate
 
 ---@class qf-rancher.types.ValidateListOpts
 ---@field len? integer
@@ -216,20 +220,10 @@ end
 ---@field optional? boolean
 ---@field item_type? string
 
----@param opts qf-rancher.types.ValidateListOpts
----@return nil
-local function validate_validate_list_opts(opts)
-    vim.validate("opts", opts, "table")
-    Types._validate_uint(opts.len, true)
-    vim.validate("opts.optional", opts.optional, "boolean", true)
-    vim.validate("opts.item_type", opts.item_type, "string", true)
-end
-
 ---@param list table
 ---@param opts qf-rancher.types.ValidateListOpts
 ---@return nil
 function Types._validate_list(list, opts)
-    validate_validate_list_opts(opts)
     if (not list) and opts.optional then
         return
     end
@@ -467,7 +461,7 @@ end
 -- == CUSTOM TYPES -- FILTER ==
 -- ============================
 
----@param filter_info QfrFilterInfo
+---@param filter_info qf-rancher.filter.FilterInfo
 ---@return nil
 function Types._validate_filter_info(filter_info)
     vim.validate("filter_info", filter_info, "table")

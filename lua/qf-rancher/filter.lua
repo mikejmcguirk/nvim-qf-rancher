@@ -7,6 +7,20 @@ local rw = Qfr_Defer_Require("qf-rancher.window") ---@type qf-rancher.Window
 local api = vim.api
 local fn = vim.fn
 
+-- TODO: Rename this func
+
+---@param predicate qf-rancher.filter.Predicate
+---@param src_win integer|nil
+---@param action qf-rancher.types.Action
+---@param what qf-rancher.types.What
+---@return nil
+local function validate_filter_params(predicate, src_win, action, what)
+    vim.validate("predicate", predicate, "callable")
+    ry._validate_win(src_win, true)
+    ry._validate_action(action)
+    ry._validate_what(what)
+end
+
 ---@mod Filter Filter list items
 ---@tag qf-rancher-filter
 ---@tag qfr-filter
@@ -17,24 +31,95 @@ local fn = vim.fn
 --- @class qf-rancher.Filter
 local Filter = {}
 
--- TODO: Since keep is used in hot loops, keep it as a straight var rather than an opt
--- TODO: This is a bad one because, in addition to converting over the params, I have to move over
--- the input types to the new case/regex separation system
--- TODO: Similar thing to grep where filter_opts should just be a flat table
--- TODO: Like the others, outline the filter helpers and publicize the cmd table
+---@class qf-rancher.filter.FilterOpts
+---@field keep? boolean
+---@field name? string
+---
 
----@param filter_info QfrFilterInfo
----@param keep boolean
----@param input_opts QfrInputOpts
----@param output_opts QfrOutputOpts
+-- TODO: The filter function should just take a predicate + the info for list bookkeeping
+-- TODO: The name is still somewhat unnatural
+-- TODO: Pattern function
+-- - keep?
+-- - name?
+-- TODO: Write a separate function for building the filter function so we can use the defaults
+-- - case? string
+-- - exact? boolean
+-- TODO: Just do the APIs first, then figure out what is to be done for the cmds
+-- Unsure what I would want to outline if anything for predicates
+-- TODO: Remove cmd customization
+
+-- TODO: rename this func
+-- TODO: document these params. Wait until everything's re-baked in though
+
+local function validate_build_opts(opts)
+    vim.validate("opts", opts, "table")
+
+    ry._validate_case(opts.case, true)
+    -- TODO: Add the list validation once this function is shaped up. Aside from, I don't want
+    -- to have to back out of code again, this will also require a require of the validate
+    -- list function
+    -- TODO: This needs to be a list of string|fun(item):string
+    -- The reasoning here is that, for cfilter, we would just want to get entry["text"], but
+    -- then for the fname, we need to have the function to get the bufname
+    -- ry._validate_list(opts.fields, { item_type = "string", optional = true })
+    vim.validate("opts.keep", opts.keep, "boolean", true)
+    vim.validate("opts.regex", opts.regex, "boolean", true)
+end
+
+local function get_regex(pattern)
+    local regex = vim.regex(pattern)
+
+    return function(field)
+        return regex:match_str(field)
+    end
+end
+
+local function get_find(pattern)
+    return function(field)
+        return string.find(field, pattern, 1, true)
+    end
+end
+
+function Filter.build_predicate(pattern, opts)
+    opts = opts and vim.deepcopy(opts, true) or {}
+    validate_build_opts(opts)
+
+    local keep = ru._resolve_boolean_opt(opts.keep, true)
+    local field_funcs = opts.field_funcs and opts.field_funcs or {}
+    -- TODO: This is starting to feel like some kind of weird clean code thing. Because now
+    -- what we're still doing is creating and passing up a boolean to then read the boolean
+    -- again and pass up the boolean.
+    local matcher = opts.regex and get_regex(pattern) or get_find(pattern)
+
+    return function(entry)
+        for _, field_func in ipairs(field_funcs) do
+            local resolved = field_func(entry)
+            local found = matcher(resolved)
+            if found then
+                return keep
+            end
+        end
+
+        return not keep
+    end
+end
+
+-- TODO: When documenting, note that what.nr needs to be the list nr to filter
+
+---@param predicate fun(entry: vim.quickfix.entry): boolean
+---@param src_win integer|nil
+---@param action qf-rancher.types.Action
+---@param what qf-rancher.types.What
 ---@return nil
-local function filter_wrapper(filter_info, keep, input_opts, output_opts)
-    ry._validate_filter_info(filter_info)
-    vim.validate("keep", keep, "boolean")
-    ry._validate_input_opts(input_opts)
-    ry._validate_output_opts(output_opts)
+local function do_filter(predicate, src_win, action, what)
+    what = what and vim.deepcopy(what, true) or {}
+    validate_filter_params(predicate, src_win, action, what)
 
-    local src_win = output_opts.src_win ---@type integer|nil
+    -- TODO: I'm not sure if we're going to run this through some kind of master function call.
+    -- What make work is that you make this function available as a public interface for people
+    -- who have a predicate and just want the list management, then have a _function for the
+    -- problem when you've already validated for building the predicate, then pipe everything into
+    -- a local
     if src_win then
         local ok, msg, hl = ru._is_valid_loclist_win(src_win)
         if not ok then
@@ -43,49 +128,55 @@ local function filter_wrapper(filter_info, keep, input_opts, output_opts)
         end
     end
 
-    local what_ret = rt._get_list(src_win, { nr = output_opts.what.nr, all = true }) ---@type table
+    local what_ret = rt._get_list(src_win, { nr = what.nr, all = true }) ---@type table
     if what_ret.size == 0 then
         api.nvim_echo({ { "No entries to filter", "" } }, false, {})
         return
     end
 
-    local prompt = "Enter pattern to " .. (keep and "keep" or "remove") ---@type string
-    local input_type = ru._resolve_input_vimcase(input_opts.input_type) ---@type QfrInputType
-    local display_input_type = ru._get_display_input_type(input_type) ---@type string
-    prompt = filter_info.name .. ": " .. prompt .. " (" .. display_input_type .. "): "
+    -- local prompt = "Enter pattern to " .. (keep and "keep" or "remove") ---@type string
+    -- local input_type = ru._resolve_input_vimcase(input_opts.input_type) ---@type QfrInputType
+    -- local display_input_type = ru._get_display_input_type(input_type) ---@type string
+    -- prompt = filter_info.name .. ": " .. prompt .. " (" .. display_input_type .. "): "
+    --
+    -- local pattern = ru._resolve_pattern(prompt, input_opts.pattern, input_type) ---@type string|nil
+    -- if not pattern then
+    --     return
+    -- end
 
-    local pattern = ru._resolve_pattern(prompt, input_opts.pattern, input_type) ---@type string|nil
-    if not pattern then
-        return
-    end
+    -- local regex = input_type == "regex" and vim.regex(pattern) or nil ---@type vim.regex|nil
+    -- local lower_pattern = string.lower(pattern) ---@type string
+    -- if input_type == "smartcase" then
+    --     local is_smart_pattern = lower_pattern == pattern ---@type boolean
+    --     input_type = is_smart_pattern and "insensitive" or "sensitive"
+    --     pattern = is_smart_pattern and lower_pattern or pattern
+    -- end
 
-    local regex = input_type == "regex" and vim.regex(pattern) or nil ---@type vim.regex|nil
-    local lower_pattern = string.lower(pattern) ---@type string
-    if input_type == "smartcase" then
-        local is_smart_pattern = lower_pattern == pattern ---@type boolean
-        input_type = is_smart_pattern and "insensitive" or "sensitive"
-        pattern = is_smart_pattern and lower_pattern or pattern
-    end
+    -- local predicate = (function()
+    --     if input_type == "regex" and regex then
+    --         return filter_info.regex_func
+    --     end
+    --
+    --     if input_type == "sensitive" then
+    --         return filter_info.sensitive_func
+    --     end
+    --
+    --     return filter_info.insensitive_func
+    -- end)()
 
-    local predicate = (function()
-        if input_type == "regex" and regex then
-            return filter_info.regex_func
+    -- Not using table filter because of https://github.com/neovim/neovim/issues/13806
+    -- FUTURE: If a vim.list_filter function is added, use that here
+    local filtered = {}
+    for _, item in ipairs(what_ret.items) do
+        if predicate(item) then
+            filtered[#filtered + 1] = item
         end
+    end
+    what_ret.items = filtered
 
-        if input_type == "sensitive" then
-            return filter_info.sensitive_func
-        end
-
-        return filter_info.insensitive_func
-    end)() ---@type QfrFilterPredicate
-
-    what_ret.items = vim.tbl_filter(function(t)
-        return predicate(t, keep, { pattern = pattern, regex = regex })
-    end, what_ret.items) ---@type vim.quickfix.entry[]
-
-    local what_set = rt._what_ret_to_set(what_ret) ---@type qf-rancher.types.What
-    what_set.nr = output_opts.what.nr
-    local dest_nr = rt._set_list(src_win, output_opts.action, what_set) ---@type integer
+    local what_set = rt._what_ret_to_set(what_ret)
+    what_set.nr = what.nr
+    local dest_nr = rt._set_list(src_win, action, what_set) ---@type integer
     if dest_nr < 1 then
         api.nvim_echo({ { "Unable to set list", "ErrorMsg" } }, true, {})
         return
@@ -156,7 +247,7 @@ end
 
 -- CFILTER EMULATION --
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function cfilter_regex(item, keep, opts)
     if regex_filter(opts.regex, item.text, keep) == keep then
         return keep
@@ -169,7 +260,7 @@ local function cfilter_regex(item, keep, opts)
     return regex_filter(opts.regex, fn.bufname(item.bufnr), keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function cfilter_insensitive(item, keep, opts)
     if insensitive_filter(opts.pattern, item.text, keep) == keep then
         return keep
@@ -182,7 +273,7 @@ local function cfilter_insensitive(item, keep, opts)
     return insensitive_filter(opts.pattern, fn.bufname(item.bufnr), keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function cfilter_sensitive(item, keep, opts)
     if sensitive_filter(opts.pattern, item.text, keep) == keep then
         return keep
@@ -197,7 +288,7 @@ end
 
 -- FILENAME --
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function fname_regex(item, keep, opts)
     if not item.bufnr then
         return false
@@ -206,7 +297,7 @@ local function fname_regex(item, keep, opts)
     return regex_filter(opts.regex, fn.bufname(item.bufnr), keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function fname_insensitive(item, keep, opts)
     if not item.bufnr then
         return false
@@ -215,7 +306,7 @@ local function fname_insensitive(item, keep, opts)
     return insensitive_filter(opts.pattern, fn.bufname(item.bufnr), keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function fname_sensitive(item, keep, opts)
     if not item.bufnr then
         return false
@@ -226,51 +317,51 @@ end
 
 -- TEXT --
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function text_regex(item, keep, opts)
     return regex_filter(opts.regex, item.text, keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function text_insensitive(item, keep, opts)
     return insensitive_filter(opts.pattern, item.text, keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function text_sensitive(item, keep, opts)
     return sensitive_filter(opts.pattern, item.text, keep)
 end
 
 -- TYPE --
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function type_regex(item, keep, opts)
     return regex_filter(opts.regex, item.type, keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function type_insensitive(item, keep, opts)
     return insensitive_filter(opts.pattern, item.type, keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function type_sensitive(item, keep, opts)
     return sensitive_filter(opts.pattern, item.type, keep)
 end
 
 -- LINE NUMBER --
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function lnum_regex(item, keep, opts)
     return regex_filter(opts.regex, tostring(item.lnum), keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function lnum_insensitive(item, keep, opts)
     return insensitive_filter(opts.pattern, tostring(item.lnum), keep)
 end
 
----@type QfrFilterPredicate
+---@type qf-rancher.filter.Predicate
 local function lnum_sensitive(item, keep, opts)
     if tostring(item.lnum) == opts.pattern then
         return keep
@@ -286,6 +377,8 @@ end
 ---@field pattern? string Pattern to filter against
 ---@field regex? vim.regex Regex to filter against
 
+-- TODO: deprecate this
+
 ---@tag qf-rancher-filter-predicate
 ---@tag qfr-filter-predicate
 ---Fields:
@@ -293,17 +386,14 @@ end
 ---- boolean (true for keep, false for remove)
 ---- QfrPredicateOpts |qfr-predicate-opts|
 ---Returns: boolean
----@alias QfrFilterPredicate fun(vim.qflist.entry, boolean, QfrPredicateOpts):boolean
+---@alias qf-rancher.filter.Predicate fun(vim.qflist.entry, boolean, QfrPredicateOpts):boolean
 
----@tag qf-rancher-filter-info
----@tag qfr-filter-info
----NOTE: The filter logic will resolve vimcase and smartcase to either
----case-sensitive or insensitive
----@class QfrFilterInfo
+---@package
+---@class qf-rancher.filter.FilterInfo
 ---@field name string Name if the filter, used for cmds
----@field insensitive_func QfrFilterPredicate Case-insensitive predicate
----@field regex_func QfrFilterPredicate Regex predicate
----@field sensitive_func QfrFilterPredicate Case-sensitive predicate
+---@field insensitive_func qf-rancher.filter.Predicate Case-insensitive predicate
+---@field regex_func qf-rancher.filter.Predicate Regex predicate
+---@field sensitive_func qf-rancher.filter.Predicate Case-sensitive predicate
 
 local filters = {
     cfilter = {
@@ -336,7 +426,7 @@ local filters = {
         sensitive_func = type_sensitive,
         regex_func = type_regex,
     },
-} ---@type table<string, QfrFilterInfo>
+} ---@type table<string, qf-rancher.filter.FilterInfo>
 
 ---@return string[]
 local function get_filter_names()
@@ -357,14 +447,14 @@ end
 ---@return nil
 function Filter.filter(name, keep, input_opts, output_opts)
     if filters[name] then
-        filter_wrapper(filters[name], keep, input_opts, output_opts)
+        do_filter(filters[name], keep, input_opts, output_opts)
     else
         api.nvim_echo({ { "Invalid filter", "ErrorMsg" } }, true, { err = true })
     end
 end
 
 ---Register a fitler for use in commands and API Calls
----@param filter_info QfrFilterInfo The filter will be
+---@param filter_info qf-rancher.filter.FilterInfo The filter will be
 ---registered under the name provided in this table
 ---@return nil
 function Filter.register_filter(filter_info)
@@ -410,7 +500,7 @@ local function filter_cmd(cargs, src_win)
     ---@type QfrOutputOpts
     local output_opts = { src_win = src_win, action = action, what = { nr = cargs.count } }
 
-    filter_wrapper(filters[filter_name], not cargs.bang, input_opts, output_opts)
+    do_filter(filters[filter_name], not cargs.bang, input_opts, output_opts)
 end
 
 ---@brief [[
